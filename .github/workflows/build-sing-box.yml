@@ -50,8 +50,8 @@ jobs:
           repo="$(jq -r '.singBox.repo' "$cfg")"
           pattern="$(jq -r '.singBox.tagPattern' "$cfg")"
           current="$(jq -r '.singBox.currentVersion' "$cfg")"
-          ndk="$(jq -r '.androidGo.ndkVersion' "$cfg")"
-          api="$(jq -r '.androidGo.androidApi' "$cfg")"
+          ndk="$(jq -er '.androidGo.ndkVersion // .singBox.ndkVersion' "$cfg")"
+          api="$(jq -er '.androidGo.androidApi // .singBox.androidApi' "$cfg")"
           tags="$(jq -r '.singBox.buildTags | if index("with_tailscale") then . else . + ["with_tailscale"] end | join(",")' "$cfg")"
 
           latest="$({
