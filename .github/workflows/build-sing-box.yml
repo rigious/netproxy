@@ -90,16 +90,36 @@ jobs:
           go-version-file: netproxy/src/native/netproxy/go.mod
           cache-dependency-path: .sing-box-source/go.sum
 
-      - name: 配置 Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: 安装指定 NDK
+      - name: 安装指定 Android NDK
         shell: bash
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "ndk;${{ steps.cfg.outputs.ndk_version }}"
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+
+          sdkmanager=""
+          for candidate in \
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" \
+            "$sdk/cmdline-tools/20.0/bin/sdkmanager" \
+            "$sdk/cmdline-tools/16.0/bin/sdkmanager"
+          do
+            if [ -x "$candidate" ]; then
+              sdkmanager="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$sdkmanager" ]; then
+            sdkmanager="$(find "$sdk/cmdline-tools" -mindepth 2 -maxdepth 3 -path '*/bin/sdkmanager' -type f 2>/dev/null | sort -V | tail -n 1)"
+          fi
+
+          test -n "$sdkmanager" && test -x "$sdkmanager"
+          echo "使用 sdkmanager: $sdkmanager"
+
+          yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$sdkmanager" "ndk;${{ steps.cfg.outputs.ndk_version }}"
 
       - name: 编译 Android arm64 内核（含 with_tailscale）
         shell: bash
