@@ -1,0 +1,170 @@
+name: Build NetProxy sing-box with with_tailscale
+
+on:
+  push:
+  watch:
+    types: [started]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sing-box-with-tailscale-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 编译 Android arm64 内核并上传
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: 获取 NetProxy 最新 Release 标签
+        id: netproxy
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(gh api repos/Fanju6/NetProxy-Magisk/releases/latest --jq '.tag_name')"
+          test -n "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: 拉取 NetProxy 对应版本源码
+        uses: actions/checkout@v4
+        with:
+          repository: Fanju6/NetProxy-Magisk
+          ref: ${{ steps.netproxy.outputs.tag }}
+          path: netproxy
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 读取构建参数并加入 with_tailscale
+        id: cfg
+        shell: bash
+        run: |
+          set -euo pipefail
+          cfg=netproxy/.github/resources.json
+
+          repo="$(jq -r '.singBox.repo' "$cfg")"
+          pattern="$(jq -r '.singBox.tagPattern' "$cfg")"
+          current="$(jq -r '.singBox.currentVersion' "$cfg")"
+          ndk="$(jq -r '.androidGo.ndkVersion' "$cfg")"
+          api="$(jq -r '.androidGo.androidApi' "$cfg")"
+          tags="$(jq -r '.singBox.buildTags | if index("with_tailscale") then . else . + ["with_tailscale"] end | join(",")' "$cfg")"
+
+          latest="$({
+            gh api --paginate "repos/${repo}/tags?per_page=100" --jq '.[].name' |
+              grep -E "$pattern" |
+              sort -V |
+              tail -n 1
+          } || true)"
+          if [ -z "$latest" ]; then
+            latest="$current"
+          fi
+
+          case ",$tags," in
+            *,with_tailscale,*) ;;
+            *) echo "with_tailscale 加入失败" >&2; exit 1 ;;
+          esac
+
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "singbox_version=$latest" >> "$GITHUB_OUTPUT"
+          echo "ndk_version=$ndk" >> "$GITHUB_OUTPUT"
+          echo "android_api=$api" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+      - name: 拉取 sing-box 对应版本源码
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.cfg.outputs.repo }}
+          ref: ${{ steps.cfg.outputs.singbox_version }}
+          path: .sing-box-source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 配置 Go 1.27.5
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: netproxy/src/native/netproxy/go.mod
+          cache-dependency-path: .sing-box-source/go.sum
+
+      - name: 配置 Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装指定 NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "ndk;${{ steps.cfg.outputs.ndk_version }}"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: 编译 Android arm64 内核（含 with_tailscale）
+        shell: bash
+        env:
+          TAGS: ${{ steps.cfg.outputs.tags }}
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+          GOOS: android
+          GOARCH: arm64
+          VERSION: ${{ steps.cfg.outputs.singbox_version }}
+          NDK_VERSION: ${{ steps.cfg.outputs.ndk_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+
+          cc="$(node netproxy/.github/scripts/android-cc.mjs)"
+          CC="$cc" make -C .sing-box-source build VERSION="${VERSION#v}"
+
+          file .sing-box-source/sing-box | grep -q 'ARM aarch64'
+          info="$(go version -m .sing-box-source/sing-box)"
+          printf '%s\n' "$info" | tee out/go-version-m.txt
+          printf '%s\n' "$info" | grep -Fq -- "-tags=$TAGS"
+          printf '%s\n' "$info" | grep -Fxq $'\tbuild\tCGO_ENABLED=1'
+          printf '%s\n' "$info" | grep -Fq "${VERSION#v}"
+
+          (
+            unset GOOS GOARCH CGO_ENABLED
+            make -C .sing-box-source schema VERSION="${VERSION#v}"
+          )
+
+          install -m 0755 .sing-box-source/sing-box out/sing-box-android-arm64-with-tailscale
+          cp .sing-box-source/docs/schema.json out/sing-box.schema.json
+          sha256sum out/sing-box-android-arm64-with-tailscale > out/SHA256SUMS
+
+          {
+            echo "netproxy_tag=${{ steps.netproxy.outputs.tag }}"
+            echo "singbox_repo=${{ steps.cfg.outputs.repo }}"
+            echo "singbox_version=$VERSION"
+            echo "build_tags=$TAGS"
+            echo "go_version=$(go version)"
+            echo "ndk_version=$NDK_VERSION"
+            echo "android_api=${{ steps.cfg.outputs.android_api }}"
+          } > out/BUILD_INFO.txt
+
+          readelf="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          if [ -x "$readelf" ]; then
+            "$readelf" -n out/sing-box-android-arm64-with-tailscale >> out/BUILD_INFO.txt || true
+          fi
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: sing-box-arm64-with-tailscale-${{ steps.netproxy.outputs.tag }}-${{ steps.cfg.outputs.singbox_version }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 写入运行摘要
+        shell: bash
+        run: |
+          {
+            echo "### 构建完成"
+            echo ""
+            echo "- NetProxy: ${{ steps.netproxy.outputs.tag }}"
+            echo "- sing-box: ${{ steps.cfg.outputs.repo }}@${{ steps.cfg.outputs.singbox_version }}"
+            echo "- 构建标签: ${{ steps.cfg.outputs.tags }}"
+            echo "- 产物: \`sing-box-arm64-with-tailscale-${{ steps.netproxy.outputs.tag }}-${{ steps.cfg.outputs.singbox_version }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
