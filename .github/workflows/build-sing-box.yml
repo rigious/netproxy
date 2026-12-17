@@ -13,9 +13,13 @@ concurrency:
   group: sing-box-with-tailscale-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
 jobs:
   build:
-    name: 编译 Android arm64 内核并上传
+    name: 编译 tailscale 内核并上传
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -37,7 +41,7 @@ jobs:
           repository: Fanju6/NetProxy-Magisk
           ref: ${{ steps.netproxy.outputs.tag }}
           path: netproxy
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: 读取构建参数并加入 with_tailscale
@@ -81,7 +85,7 @@ jobs:
           repository: ${{ steps.cfg.outputs.repo }}
           ref: ${{ steps.cfg.outputs.singbox_version }}
           path: .sing-box-source
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: 配置 Go 1.27.5
@@ -90,38 +94,56 @@ jobs:
           go-version-file: netproxy/src/native/netproxy/go.mod
           cache-dependency-path: .sing-box-source/go.sum
 
-      - name: 安装指定 Android NDK
+      - name: 缓存 Go 构建缓存
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ hashFiles('.sing-box-source/go.sum', 'netproxy/src/native/netproxy/go.mod') }}
+          restore-keys: go-build-${{ runner.os }}-
+
+      - name: 缓存 Android NDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/${{ steps.cfg.outputs.ndk_version }}
+          key: ndk-${{ runner.os }}-${{ steps.cfg.outputs.ndk_version }}
+
+      - name: 安装指定 Android NDK（命中缓存则跳过）
         shell: bash
         run: |
           set -euo pipefail
 
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          sdk="$ANDROID_HOME"
+          ndk="$sdk/ndk/${{ steps.cfg.outputs.ndk_version }}"
 
-          sdkmanager=""
-          for candidate in \
-            "$sdk/cmdline-tools/latest/bin/sdkmanager" \
-            "$sdk/cmdline-tools/20.0/bin/sdkmanager" \
-            "$sdk/cmdline-tools/16.0/bin/sdkmanager"
-          do
-            if [ -x "$candidate" ]; then
-              sdkmanager="$candidate"
-              break
+          if [ -f "$ndk/source.properties" ]; then
+            echo "NDK 已缓存：$ndk"
+          else
+            sdkmanager=""
+            for candidate in \
+              "$sdk/cmdline-tools/latest/bin/sdkmanager" \
+              "$sdk/cmdline-tools/20.0/bin/sdkmanager" \
+              "$sdk/cmdline-tools/16.0/bin/sdkmanager"
+            do
+              if [ -x "$candidate" ]; then
+                sdkmanager="$candidate"
+                break
+              fi
+            done
+
+            if [ -z "$sdkmanager" ]; then
+              sdkmanager="$(find "$sdk/cmdline-tools" -mindepth 2 -maxdepth 3 -path '*/bin/sdkmanager' -type f 2>/dev/null | sort -V | tail -n 1)"
             fi
-          done
 
-          if [ -z "$sdkmanager" ]; then
-            sdkmanager="$(find "$sdk/cmdline-tools" -mindepth 2 -maxdepth 3 -path '*/bin/sdkmanager' -type f 2>/dev/null | sort -V | tail -n 1)"
+            test -n "$sdkmanager" && test -x "$sdkmanager"
+            echo "使用 sdkmanager: $sdkmanager"
+
+            yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$sdkmanager" "ndk;${{ steps.cfg.outputs.ndk_version }}"
           fi
 
-          test -n "$sdkmanager" && test -x "$sdkmanager"
-          echo "使用 sdkmanager: $sdkmanager"
+          test -f "$ndk/source.properties"
 
-          yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$sdkmanager" "ndk;${{ steps.cfg.outputs.ndk_version }}"
-
-      - name: 编译 Android arm64 内核（含 with_tailscale）
+      - name: 编译 sing-box 内核
         shell: bash
         env:
           TAGS: ${{ steps.cfg.outputs.tags }}
@@ -138,45 +160,28 @@ jobs:
 
           cc="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
           test -x "$cc"
-          CC="$cc" make -C .sing-box-source build VERSION="${VERSION#v}"
 
-          file .sing-box-source/sing-box | grep -q 'ARM aarch64'
-          info="$(go version -m .sing-box-source/sing-box)"
-          printf '%s\n' "$info" | tee out/go-version-m.txt
-          printf '%s\n' "$info" | grep -Fq -- "-tags=$TAGS"
-          printf '%s\n' "$info" | grep -Fxq $'\tbuild\tCGO_ENABLED=1'
-          printf '%s\n' "$info" | grep -Fq "${VERSION#v}"
+          cd .sing-box-source
+          CC="$cc" go build -v -trimpath -buildvcs=false \
+            -tags "$TAGS" \
+            -ldflags "-X github.com/sagernet/sing-box/constant.Version=${VERSION#v} -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid=" \
+            -o ../out/sing-box ./cmd/sing-box
+          cd ..
 
-          (
-            unset GOOS GOARCH CGO_ENABLED
-            make -C .sing-box-source schema VERSION="${VERSION#v}"
-          )
+          file out/sing-box | grep -q 'ARM aarch64'
+          info="$(go version -m out/sing-box)"
+          printf '%s\n' "$info" > /tmp/go-version-m.txt
+          grep -Fq -- "-tags=$TAGS" /tmp/go-version-m.txt
+          grep -Fxq $'\tbuild\tCGO_ENABLED=1' /tmp/go-version-m.txt
+          grep -Fq "${VERSION#v}" /tmp/go-version-m.txt
 
-          install -m 0755 .sing-box-source/sing-box out/sing-box-android-arm64-with-tailscale
-          cp .sing-box-source/docs/schema.json out/sing-box.schema.json
-          sha256sum out/sing-box-android-arm64-with-tailscale > out/SHA256SUMS
-
-          {
-            echo "netproxy_tag=${{ steps.netproxy.outputs.tag }}"
-            echo "singbox_repo=${{ steps.cfg.outputs.repo }}"
-            echo "singbox_version=$VERSION"
-            echo "build_tags=$TAGS"
-            echo "go_version=$(go version)"
-            echo "ndk_version=$NDK_VERSION"
-            echo "android_api=${{ steps.cfg.outputs.android_api }}"
-          } > out/BUILD_INFO.txt
-
-          readelf="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          if [ -x "$readelf" ]; then
-            "$readelf" -n out/sing-box-android-arm64-with-tailscale >> out/BUILD_INFO.txt || true
-          fi
-
-      - name: 上传构建产物
+      - name: 上传 sing-box 产物
         uses: actions/upload-artifact@v4
         with:
-          name: sing-box-arm64-with-tailscale-${{ steps.netproxy.outputs.tag }}-${{ steps.cfg.outputs.singbox_version }}
-          path: out/*
+          name: sing-box
+          path: out/sing-box
           if-no-files-found: error
+          compression-level: 0
           retention-days: 30
 
       - name: 写入运行摘要
@@ -188,5 +193,5 @@ jobs:
             echo "- NetProxy: ${{ steps.netproxy.outputs.tag }}"
             echo "- sing-box: ${{ steps.cfg.outputs.repo }}@${{ steps.cfg.outputs.singbox_version }}"
             echo "- 构建标签: ${{ steps.cfg.outputs.tags }}"
-            echo "- 产物: \`sing-box-arm64-with-tailscale-${{ steps.netproxy.outputs.tag }}-${{ steps.cfg.outputs.singbox_version }}\`"
+            echo "- 产物: Artifact \`sing-box\`（文件 \`sing-box\`）"
           } >> "$GITHUB_STEP_SUMMARY"
