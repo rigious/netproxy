@@ -56,7 +56,7 @@ jobs:
           current="$(jq -r '.singBox.currentVersion' "$cfg")"
           ndk="$(jq -er '.androidGo.ndkVersion // .singBox.ndkVersion' "$cfg")"
           api="$(jq -er '.androidGo.androidApi // .singBox.androidApi' "$cfg")"
-          tags="$(jq -r '.singBox.buildTags | map(select(. != "with_clash_api")) | if index("with_tailscale") then . else . + ["with_tailscale"] end | join(",")' "$cfg")"
+          tags="$(jq -r '.singBox.buildTags | if index("with_tailscale") then . else . + ["with_tailscale"] end | join(",")' "$cfg")"
 
           latest="$({
             gh api --paginate "repos/${repo}/tags?per_page=100" --jq '.[].name' |
