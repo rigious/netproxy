@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: sing-box-with-tailscale-${{ github.event_name }}-${{ github.sha }}
+  group: sing-box-with-tailscale-${{ github.run_id }}-${{ github.run_attempt }}
   cancel-in-progress: false
 
 env:
@@ -187,14 +187,32 @@ jobs:
           strings out/sing-box | grep -Fq "${VERSION#v}" ||
             { echo "构建产物未包含预期版本: ${VERSION#v}" >&2; exit 1; }
 
-      - name: 上传 sing-box 产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: sing-box-${{ steps.cfg.outputs.singbox_version }}
-          path: out/sing-box
-          if-no-files-found: error
-          compression-level: 9
-          retention-days: 30
+      - name: 创建 GitHub Release
+        id: release
+        env:
+          RELEASE_TAG: build-${{ github.run_id }}-${{ github.run_attempt }}
+          NETPROXY_TAG: ${{ steps.netproxy.outputs.tag }}
+          SINGBOX_REPO: ${{ steps.cfg.outputs.repo }}
+          SINGBOX_VERSION: ${{ steps.cfg.outputs.singbox_version }}
+          BUILD_TAGS: ${{ steps.cfg.outputs.tags }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum out/sing-box > out/sing-box.sha256
+          cat > out/release-notes.md <<EOF
+          NetProxy sing-box build.
+
+          - NetProxy: ${NETPROXY_TAG}
+          - sing-box: ${SINGBOX_REPO}@${SINGBOX_VERSION}
+          - Build tags: ${BUILD_TAGS}
+          EOF
+          gh release create "$RELEASE_TAG" \
+            out/sing-box \
+            out/sing-box.sha256 \
+            --title "NetProxy sing-box $RELEASE_TAG" \
+            --notes-file out/release-notes.md \
+            --latest
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: 写入运行摘要
         shell: bash
@@ -205,5 +223,7 @@ jobs:
             echo "- NetProxy: ${{ steps.netproxy.outputs.tag }}"
             echo "- sing-box: ${{ steps.cfg.outputs.repo }}@${{ steps.cfg.outputs.singbox_version }}"
             echo "- 构建标签: ${{ steps.cfg.outputs.tags }}"
-            echo "- 产物: Artifact \`sing-box-${{ steps.cfg.outputs.singbox_version }}\`（文件 \`sing-box\`）"
+            echo "- Release: \`https://github.com/${GITHUB_REPOSITORY}/releases/tag/${{ steps.release.outputs.tag }}\`"
+            echo "- 最新版本直链: \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/sing-box\`"
+            echo "- SHA-256: \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/sing-box.sha256\`"
           } >> "$GITHUB_STEP_SUMMARY"
