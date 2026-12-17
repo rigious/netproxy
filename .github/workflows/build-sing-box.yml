@@ -79,7 +79,25 @@ jobs:
           echo "android_api=$api" >> "$GITHUB_OUTPUT"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
 
+      - name: 检查 sing-box 版本是否已发布
+        id: release_check
+        env:
+          SINGBOX_VERSION: ${{ steps.cfg.outputs.singbox_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_tags="$RUNNER_TEMP/release-tags"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$release_tags"
+
+          if grep -Fxq -- "$SINGBOX_VERSION" "$release_tags"; then
+            echo "already_released=true" >> "$GITHUB_OUTPUT"
+            echo "sing-box $SINGBOX_VERSION 已发布，跳过后续构建。"
+          else
+            echo "already_released=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 拉取 sing-box 对应版本源码
+        if: steps.release_check.outputs.already_released != 'true'
         uses: actions/checkout@v4
         with:
           repository: ${{ steps.cfg.outputs.repo }}
@@ -89,12 +107,14 @@ jobs:
           persist-credentials: false
 
       - name: 配置 Go 并恢复构建缓存
+        if: steps.release_check.outputs.already_released != 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: netproxy/src/native/netproxy/go.mod
           cache-dependency-path: .sing-box-source/go.sum
 
       - name: 确保 Android NDK 可用
+        if: steps.release_check.outputs.already_released != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -131,6 +151,7 @@ jobs:
           test -f "$ndk/source.properties"
 
       - name: 编译 sing-box with tailscale 内核
+        if: steps.release_check.outputs.already_released != 'true'
         shell: bash
         env:
           TAGS: ${{ steps.cfg.outputs.tags }}
@@ -189,8 +210,9 @@ jobs:
 
       - name: 创建 GitHub Release
         id: release
+        if: steps.release_check.outputs.already_released != 'true'
         env:
-          RELEASE_TAG: build-${{ github.run_id }}-${{ github.run_attempt }}
+          RELEASE_TAG: ${{ steps.cfg.outputs.singbox_version }}
           NETPROXY_TAG: ${{ steps.netproxy.outputs.tag }}
           SINGBOX_REPO: ${{ steps.cfg.outputs.repo }}
           SINGBOX_VERSION: ${{ steps.cfg.outputs.singbox_version }}
@@ -209,12 +231,14 @@ jobs:
           gh release create "$RELEASE_TAG" \
             out/sing-box \
             out/sing-box.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
             --title "NetProxy sing-box $RELEASE_TAG" \
             --notes-file out/release-notes.md \
             --latest
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: 写入运行摘要
+        if: steps.release_check.outputs.already_released != 'true'
         shell: bash
         run: |
           {
