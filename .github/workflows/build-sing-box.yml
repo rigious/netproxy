@@ -206,7 +206,7 @@ jobs:
           name: sing-box-${{ steps.cfg.outputs.singbox_version }}
           path: out/sing-box
           if-no-files-found: error
-          compression-level: 0
+          compression-level: 9
           retention-days: 30
 
       - name: 写入运行摘要
