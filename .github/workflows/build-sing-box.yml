@@ -50,8 +50,8 @@ jobs:
           repo="$(jq -r '.singBox.repo' "$cfg")"
           pattern="$(jq -r '.singBox.tagPattern' "$cfg")"
           current="$(jq -r '.singBox.currentVersion' "$cfg")"
-          ndk="$(jq -r '.androidGo.ndkVersion' "$cfg")"
-          api="$(jq -r '.androidGo.androidApi' "$cfg")"
+          ndk="$(jq -er '.androidGo.ndkVersion // .singBox.ndkVersion' "$cfg")"
+          api="$(jq -er '.androidGo.androidApi // .singBox.androidApi' "$cfg")"
           tags="$(jq -r '.singBox.buildTags | if index("with_tailscale") then . else . + ["with_tailscale"] end | join(",")' "$cfg")"
 
           latest="$({
@@ -131,11 +131,13 @@ jobs:
           GOARCH: arm64
           VERSION: ${{ steps.cfg.outputs.singbox_version }}
           NDK_VERSION: ${{ steps.cfg.outputs.ndk_version }}
+          ANDROID_API: ${{ steps.cfg.outputs.android_api }}
         run: |
           set -euo pipefail
           mkdir -p out
 
-          cc="$(node netproxy/.github/scripts/android-cc.mjs)"
+          cc="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
+          test -x "$cc"
           CC="$cc" make -C .sing-box-source build VERSION="${VERSION#v}"
 
           file .sing-box-source/sing-box | grep -q 'ARM aarch64'
