@@ -232,7 +232,8 @@ jobs:
             exit 0
           fi
 
-          sha256sum out/sing-box > out/sing-box.sha256
+          zip -9 -j out/sing-box.zip out/sing-box
+          sha256sum out/sing-box.zip > out/sing-box.zip.sha256
           cat > out/release-notes.md <<EOF
           NetProxy sing-box build.
 
@@ -241,8 +242,8 @@ jobs:
           - Build tags: ${BUILD_TAGS}
           EOF
           gh release create "$RELEASE_TAG" \
-            out/sing-box \
-            out/sing-box.sha256 \
+            out/sing-box.zip \
+            out/sing-box.zip.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --title "sing-box $RELEASE_TAG" \
             --notes-file out/release-notes.md \
@@ -260,6 +261,6 @@ jobs:
             echo "- sing-box: ${{ steps.cfg.outputs.repo }}@${{ steps.cfg.outputs.singbox_version }}"
             echo "- 构建标签: ${{ steps.cfg.outputs.tags }}"
             echo "- Release: \`https://github.com/${GITHUB_REPOSITORY}/releases/tag/${{ steps.release.outputs.tag }}\`"
-            echo "- 最新版本直链: \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/sing-box\`"
-            echo "- SHA-256: \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/sing-box.sha256\`"
+            echo "- 最新版本直链: \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/sing-box.zip\`"
+            echo "- SHA-256: \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/sing-box.zip.sha256\`"
           } >> "$GITHUB_STEP_SUMMARY"
