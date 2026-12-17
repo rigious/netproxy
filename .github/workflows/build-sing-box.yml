@@ -209,6 +209,8 @@ jobs:
           gh release create "$RELEASE_TAG" \
             out/sing-box \
             out/sing-box.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "NetProxy sing-box $RELEASE_TAG" \
             --notes-file out/release-notes.md \
             --latest
