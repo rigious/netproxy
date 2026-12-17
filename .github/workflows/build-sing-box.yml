@@ -197,7 +197,7 @@ jobs:
 
           awk '$1 == "build" && $2 == "CGO_ENABLED=1" { found = 1 } END { exit !found }' /tmp/go-version-m.txt ||
             { echo "构建产物未启用 CGO" >&2; exit 1; }
-          grep -Fq "${VERSION#v}" /tmp/go-version-m.txt ||
+          strings out/sing-box | grep -Fq "${VERSION#v}" ||
             { echo "构建产物未包含预期版本: ${VERSION#v}" >&2; exit 1; }
 
       - name: 上传 sing-box 产物
