@@ -203,7 +203,7 @@ jobs:
       - name: 上传 sing-box 产物
         uses: actions/upload-artifact@v4
         with:
-          name: sing-box
+          name: sing-box-${{ steps.cfg.outputs.singbox_version }}
           path: out/sing-box
           if-no-files-found: error
           compression-level: 0
@@ -218,5 +218,5 @@ jobs:
             echo "- NetProxy: ${{ steps.netproxy.outputs.tag }}"
             echo "- sing-box: ${{ steps.cfg.outputs.repo }}@${{ steps.cfg.outputs.singbox_version }}"
             echo "- 构建标签: ${{ steps.cfg.outputs.tags }}"
-            echo "- 产物: Artifact \`sing-box\`（文件 \`sing-box\`）"
+            echo "- 产物: Artifact \`sing-box-${{ steps.cfg.outputs.singbox_version }}\`（文件 \`sing-box\`）"
           } >> "$GITHUB_STEP_SUMMARY"
