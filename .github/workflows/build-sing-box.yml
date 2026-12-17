@@ -19,7 +19,7 @@ env:
 
 jobs:
   build:
-    name: 编译 tailscale 内核并上传
+    name: 编译 sing-box with tailscale 内核并上传
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -143,7 +143,7 @@ jobs:
 
           test -f "$ndk/source.properties"
 
-      - name: 编译 sing-box 内核
+      - name: 编译 sing-box with tailscale 内核
         shell: bash
         env:
           TAGS: ${{ steps.cfg.outputs.tags }}
@@ -162,10 +162,15 @@ jobs:
           test -x "$cc"
 
           cd .sing-box-source
-          CC="$cc" go build -v -trimpath -buildvcs=false \
+          if ! CC="$cc" go build -v -trimpath -buildvcs=false \
             -tags "$TAGS" \
             -ldflags "-X github.com/sagernet/sing-box/constant.Version=${VERSION#v} -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid=" \
             -o ../out/sing-box ./cmd/sing-box
+          then
+            echo "go build 失败，回退到项目官方 make 构建" >&2
+            CC="$cc" make build VERSION="${VERSION#v}"
+            install -m 0755 ./sing-box ../out/sing-box
+          fi
           cd ..
 
           file out/sing-box | grep -q 'ARM aarch64'
