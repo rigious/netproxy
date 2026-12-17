@@ -88,18 +88,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: 配置 Go 1.27.5
+      - name: 配置 Go 并恢复构建缓存
         uses: actions/setup-go@v5
         with:
           go-version-file: netproxy/src/native/netproxy/go.mod
           cache-dependency-path: .sing-box-source/go.sum
-
-      - name: 缓存 Go 构建缓存
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/go-build
-          key: go-build-${{ runner.os }}-${{ hashFiles('.sing-box-source/go.sum', 'netproxy/src/native/netproxy/go.mod') }}
-          restore-keys: go-build-${{ runner.os }}-
 
       - name: 缓存 Android NDK
         uses: actions/cache@v4
