@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: sing-box-with-tailscale-${{ github.ref }}
-  cancel-in-progress: true
+  group: sing-box-with-tailscale-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
 
 env:
   ANDROID_HOME: /usr/local/lib/android/sdk
@@ -154,6 +154,7 @@ jobs:
           VERSION: ${{ steps.cfg.outputs.singbox_version }}
           NDK_VERSION: ${{ steps.cfg.outputs.ndk_version }}
           ANDROID_API: ${{ steps.cfg.outputs.android_api }}
+          GOFLAGS: -p=2
         run: |
           set -euo pipefail
           mkdir -p out
