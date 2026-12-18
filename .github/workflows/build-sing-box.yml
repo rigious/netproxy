@@ -5,8 +5,11 @@ on:
   watch:
     types: [started]
   workflow_dispatch:
+  schedule:
+    - cron: '*/15 * * * *'
 
 permissions:
+  actions: write
   contents: write
 
 concurrency:
@@ -18,8 +21,70 @@ env:
   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
 jobs:
+  check-sagernet-release:
+    name: Check SagerNet release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      run_build: ${{ steps.release.outputs.run_build }}
+    steps:
+      - name: 检查 SagerNet 新版本并清理空跑记录
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          latest_release="$(gh api 'repos/SagerNet/sing-box/releases?per_page=100' \
+            --jq '[.[] | select(.draft == false)] | sort_by(.published_at) | last')"
+          latest_tag="$(jq -r '.tag_name // empty' <<< "$latest_release")"
+          published_at="$(jq -r '.published_at // empty' <<< "$latest_release")"
+          if [ -z "$latest_tag" ] || [ -z "$published_at" ]; then
+            echo "无法获取 SagerNet 最新 Release/Prerelease" >&2
+            exit 1
+          fi
+
+          previous_poll_response="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/build-sing-box.yml/runs?event=schedule&status=completed&per_page=1" \
+            --jq '.workflow_runs[0] // {}')"
+          previous_poll="$(jq -r '.created_at // empty' <<< "$previous_poll_response")"
+
+          if [ -z "$previous_poll" ]; then
+            echo "首次轮询，记录当前版本 $latest_tag 作为基线，不触发构建。"
+            echo "run_build=false" >> "$GITHUB_OUTPUT"
+          elif [ "$(date -u -d "$published_at" +%s)" -gt "$(date -u -d "$previous_poll" +%s)" ]; then
+            echo "检测到 SagerNet 新版本：$latest_tag（$published_at）"
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "SagerNet 没有新发布，跳过构建。"
+            echo "run_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          previous_run_id="$(jq -r '.id // empty' <<< "$previous_poll_response")"
+          if [ -n "$previous_run_id" ] &&
+            [ "$(jq -r '.conclusion // empty' <<< "$previous_poll_response")" = "success" ]; then
+            jobs="$(gh api \
+              "repos/${GITHUB_REPOSITORY}/actions/runs/${previous_run_id}/jobs?per_page=100" \
+              --jq '.jobs[] | [.name, .conclusion] | @tsv')"
+            if grep -Fqx $'Check SagerNet release\tsuccess' <<< "$jobs" &&
+              grep -Fqx $'Build sing-box with tailscale\tskipped' <<< "$jobs"; then
+              echo "删除之前没有新版本的轮询记录：$previous_run_id"
+              gh api --silent -X DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/${previous_run_id}"
+            fi
+          fi
+
   build:
-    name: 编译 sing-box with tailscale 内核并上传
+    name: Build sing-box with tailscale
+    needs: check-sagernet-release
+    if: needs.check-sagernet-release.outputs.run_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
